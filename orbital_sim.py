@@ -8,9 +8,17 @@ import threading
 from matplotlib.animation import FuncAnimation
 import ttkthemes as ttkth
 import random
-import webview
-import json  # Add this line
+import json
+import os
+from dotenv import load_dotenv
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+
+# Load environment variables from .env file
+load_dotenv()
+
+# Get API keys from environment variables
+NASA_API_KEY = os.getenv("NASA_API_KEY", "DEMO_KEY")
+N2YO_API_KEY = os.getenv("N2YO_API_KEY", None)
 
 # Sun's gravitational parameter (m^3/s^2)
 mu_sun = 1.327e20  
@@ -308,15 +316,13 @@ ACTIVE_MISSIONS = {
     }
 }
 
-# NASA API key (demo key)
-NASA_API_KEY = "DEMO_KEY"
-
 class SpaceDataAPI:
     """API class for retrieving space data"""
     
-    def __init__(self, nasa_api_key="DEMO_KEY", n2yo_api_key=None):
-        self.nasa_api_key = nasa_api_key
-        self.n2yo_api_key = n2yo_api_key
+    def __init__(self, nasa_api_key=None, n2yo_api_key=None):
+        # Use global environment variables if not provided
+        self.nasa_api_key = nasa_api_key or NASA_API_KEY
+        self.n2yo_api_key = n2yo_api_key or N2YO_API_KEY
         
     def get_space_weather(self):
         """Get current data from NOAA Space Weather API"""
@@ -1452,7 +1458,12 @@ class HohmannTransferGUI:
         # Calculation button
         calc_button = ttk.Button(select_frame, text="Calculate Transfer", 
                                command=self.calculate, style="Calculate.TButton")
-        calc_button.grid(row=4, column=0, columnspan=2, pady=15, padx=10, sticky="ew")
+        calc_button.grid(row=4, column=0, columnspan=2, pady=10, padx=10, sticky="ew")
+        
+        # Animate button
+        animate_button = ttk.Button(select_frame, text="🎬 Animate Transfer", 
+                                   command=self.start_animation, style="Calculate.TButton")
+        animate_button.grid(row=5, column=0, columnspan=2, pady=5, padx=10, sticky="ew")
         
         # Frame for rocket engine selection
         engine_frame = ttk.LabelFrame(left_panel, text="Rocket Configuration", 
@@ -1508,6 +1519,46 @@ class HohmannTransferGUI:
         self.realtime_frame.grid(row=2, column=0, pady=5, sticky="nsew")
         middle_panel.grid_rowconfigure(2, weight=1)
         
+        # Mission Planner Panel
+        self.mission_frame = ttk.LabelFrame(middle_panel, text="Mission Planner",
+                                           padding="10", style="Custom.TLabelframe")
+        self.mission_frame.grid(row=3, column=0, pady=5, sticky="nsew")
+        middle_panel.grid_rowconfigure(3, weight=1)
+        
+        # Initialize Mission Planner
+        self.mission_planner = MissionPlanner()
+        
+        # Mission name input
+        mission_input_frame = ttk.Frame(self.mission_frame)
+        mission_input_frame.pack(fill=X, pady=2)
+        ttk.Label(mission_input_frame, text="Mission Name:").pack(side=LEFT, padx=5)
+        self.mission_name_var = StringVar(value="Mars Expedition 2025")
+        ttk.Entry(mission_input_frame, textvariable=self.mission_name_var, width=25).pack(side=LEFT, padx=5)
+        
+        # Mission description
+        desc_frame = ttk.Frame(self.mission_frame)
+        desc_frame.pack(fill=X, pady=2)
+        ttk.Label(desc_frame, text="Description:").pack(side=LEFT, padx=5)
+        self.mission_desc_var = StringVar(value="Interplanetary transfer mission")
+        ttk.Entry(desc_frame, textvariable=self.mission_desc_var, width=25).pack(side=LEFT, padx=5)
+        
+        # Mission phases text display
+        self.mission_phases_text = Text(self.mission_frame, height=6, width=40,
+                                       bg=STYLES["frame_bg"], fg=STYLES["fg_color"],
+                                       font=("Courier", 9))
+        self.mission_phases_text.pack(fill=BOTH, expand=True, padx=5, pady=5)
+        
+        # Mission control buttons
+        mission_btn_frame = ttk.Frame(self.mission_frame)
+        mission_btn_frame.pack(fill=X, pady=5)
+        
+        ttk.Button(mission_btn_frame, text="Create Mission",
+                  command=self.create_new_mission).pack(side=LEFT, padx=3)
+        ttk.Button(mission_btn_frame, text="Add Phase",
+                  command=self.add_transfer_as_phase).pack(side=LEFT, padx=3)
+        ttk.Button(mission_btn_frame, text="Calculate",
+                  command=self.calculate_mission_requirements).pack(side=LEFT, padx=3)
+        
         # RIGHT PANEL CONTENT (PLOT) 
         plot_frame = ttk.LabelFrame(right_panel, text="Transfer Visualization", 
                                    padding="10", style="Custom.TLabelframe")
@@ -1532,6 +1583,21 @@ class HohmannTransferGUI:
         toolbar_frame.pack(fill=X)
         self.toolbar = NavigationToolbar2Tk(self.canvas, toolbar_frame)
         self.toolbar.update()
+        
+        # 2D/3D View toggle
+        view_toggle_frame = ttk.Frame(plot_frame)
+        view_toggle_frame.pack(fill=X, pady=5)
+        
+        self.view_mode = StringVar(value="2D")
+        ttk.Radiobutton(view_toggle_frame, text="2D View", 
+                       variable=self.view_mode, value="2D",
+                       command=self.toggle_view_mode).pack(side=LEFT, padx=10)
+        ttk.Radiobutton(view_toggle_frame, text="3D View", 
+                       variable=self.view_mode, value="3D",
+                       command=self.toggle_view_mode).pack(side=LEFT, padx=10)
+        
+        # Initialize 3D visualizer (will be used when 3D mode is selected)
+        self.orbit_visualizer_3d = None
         
         # Event bindings
         self.transfer_combo.bind('<<ComboboxSelected>>', self.update_assist_planet)
@@ -1998,38 +2064,238 @@ class HohmannTransferGUI:
         anim = FuncAnimation(self.fig, update, frames=100, interval=50)
         self.canvas.draw()
 
-class ConfigManager:
-    def __init__(self):
-        self.config_file = "space_mission_config.json"
-        self.default_config = {
-            "api_keys": {
-                "nasa": "DEMO_KEY",
-                "n2yo": None
-            },
-            "display_settings": {
-                "dark_mode": True,
-                "animation_speed": 1.0,
-                "show_trajectories": True
-            },
-            "calculation_settings": {
-                "precision": "high",
-                "include_perturbations": False,
-                "max_stages": 4
-            }
-        }
-        
-    def load_config(self):
-        """Yapılandırma ayarlarını yükle"""
+    def start_animation(self):
+        """Start the transfer animation from GUI button"""
         try:
-            with open(self.config_file, 'r') as f:
-                return json.load(f)
-        except FileNotFoundError:
-            return self.default_config
+            start_planet = self.start_var.get()
+            target_planet = self.target_var.get()
             
-    def save_config(self, config):
-        """Yapılandırma ayarlarını kaydet"""
-        with open(self.config_file, 'w') as f:
-            json.dump(config, f, indent=4)
+            if start_planet == target_planet:
+                self.show_error("Please select different planets!")
+                return
+            
+            r1 = planets[start_planet]
+            r2 = planets[target_planet]
+            
+            # Calculate transfer for animation
+            transfer_type = self.transfer_type.get()
+            if transfer_type == "Hohmann":
+                results = calculate_hohmann(r1, r2)
+            elif transfer_type == "Bi-elliptic":
+                results = calculate_bi_elliptic(r1, r2)
+            elif transfer_type == "Gravity Assist":
+                assist_planet = self.assist_var.get()
+                if not assist_planet:
+                    self.show_error("Please select an assist planet!")
+                    return
+                results = calculate_gravity_assist(r1, r2, assist_planet)
+            
+            # Run animation
+            self.animate_transfer(r1, r2, results)
+            
+        except Exception as e:
+            self.show_error(f"Animation error: {str(e)}")
+
+    def toggle_view_mode(self):
+        """Toggle between 2D and 3D view"""
+        if self.view_mode.get() == "3D":
+            self.show_3d_visualization()
+        else:
+            self.show_2d_visualization()
+
+    def show_3d_visualization(self):
+        """Switch to 3D visualization"""
+        try:
+            # Clear current figure
+            self.fig.clear()
+            
+            # Create 3D axes
+            self.ax = self.fig.add_subplot(111, projection='3d')
+            self.ax.set_facecolor(STYLES["plot_bg"])
+            
+            # Get current planets
+            start_planet = self.start_var.get()
+            target_planet = self.target_var.get()
+            
+            r1 = planets[start_planet] / AU_TO_M
+            r2 = planets[target_planet] / AU_TO_M
+            
+            # Draw 3D orbits
+            theta = np.linspace(0, 2*np.pi, 100)
+            
+            # Start planet orbit (in XY plane)
+            x1 = r1 * np.cos(theta)
+            y1 = r1 * np.sin(theta)
+            z1 = np.zeros_like(theta)
+            self.ax.plot(x1, y1, z1, color=PLANET_INFO[start_planet]["color"], 
+                        label=f"{start_planet} Orbit", linestyle='--', alpha=0.7)
+            
+            # Target planet orbit (slightly inclined for visual effect)
+            inclination = 0.1  # Small inclination for visual effect
+            x2 = r2 * np.cos(theta)
+            y2 = r2 * np.sin(theta) * np.cos(inclination)
+            z2 = r2 * np.sin(theta) * np.sin(inclination)
+            self.ax.plot(x2, y2, z2, color=PLANET_INFO[target_planet]["color"], 
+                        label=f"{target_planet} Orbit", linestyle='--', alpha=0.7)
+            
+            # Draw Sun
+            self.ax.scatter([0], [0], [0], color='yellow', s=200, label="Sun")
+            
+            # Draw planets
+            self.ax.scatter([r1], [0], [0], color=PLANET_INFO[start_planet]["color"], 
+                          s=100, label=start_planet)
+            self.ax.scatter([r2], [0], [0], color=PLANET_INFO[target_planet]["color"], 
+                          s=100, label=target_planet)
+            
+            # Labels and title
+            self.ax.set_xlabel('X (AU)', color='white')
+            self.ax.set_ylabel('Y (AU)', color='white')
+            self.ax.set_zlabel('Z (AU)', color='white')
+            self.ax.set_title('3D Orbit Visualization', color='white')
+            
+            # Style adjustments
+            self.ax.tick_params(colors='white')
+            self.ax.legend(loc='upper right')
+            self.ax.grid(True, alpha=0.3)
+            
+            self.canvas.draw()
+            
+        except Exception as e:
+            self.show_error(f"3D visualization error: {str(e)}")
+
+    def show_2d_visualization(self):
+        """Switch back to 2D visualization"""
+        try:
+            # Clear current figure
+            self.fig.clear()
+            
+            # Create 2D axes
+            self.ax = self.fig.add_subplot(111)
+            self.ax.set_facecolor(STYLES["plot_bg"])
+            
+            # Recalculate and show 2D plot
+            self.calculate()
+            
+        except Exception as e:
+            self.show_error(f"2D visualization error: {str(e)}")
+
+    def create_new_mission(self):
+        """Create a new mission"""
+        try:
+            mission_name = self.mission_name_var.get()
+            description = self.mission_desc_var.get()
+            
+            if not mission_name:
+                self.show_error("Please enter a mission name!")
+                return
+            
+            mission = self.mission_planner.create_mission(mission_name, description)
+            
+            # Update display
+            self.mission_phases_text.delete(1.0, END)
+            self.mission_phases_text.insert(END, f"Mission Created: {mission_name}\n")
+            self.mission_phases_text.insert(END, f"Description: {description}\n")
+            self.mission_phases_text.insert(END, f"Status: {mission['status']}\n")
+            self.mission_phases_text.insert(END, "-" * 40 + "\n")
+            self.mission_phases_text.insert(END, "Phases: (none yet)\n")
+            
+            messagebox.showinfo("Success", f"Mission '{mission_name}' created successfully!")
+            
+        except Exception as e:
+            self.show_error(f"Mission creation error: {str(e)}")
+
+    def add_transfer_as_phase(self):
+        """Add current transfer calculation as a mission phase"""
+        try:
+            mission_name = self.mission_name_var.get()
+            
+            if mission_name not in self.mission_planner.missions:
+                self.show_error("Please create a mission first!")
+                return
+            
+            # Get current transfer parameters
+            start_planet = self.start_var.get()
+            target_planet = self.target_var.get()
+            transfer_type = self.transfer_type.get()
+            
+            r1 = planets[start_planet]
+            r2 = planets[target_planet]
+            
+            # Calculate transfer
+            if transfer_type == "Hohmann":
+                results = calculate_hohmann(r1, r2)
+            elif transfer_type == "Bi-elliptic":
+                results = calculate_bi_elliptic(r1, r2)
+            elif transfer_type == "Gravity Assist":
+                assist_planet = self.assist_var.get()
+                results = calculate_gravity_assist(r1, r2, assist_planet)
+            
+            # Calculate fuel requirements
+            payload_mass = float(self.payload_var.get())
+            engine_name = self.engine_var.get()
+            stages = int(self.stages_var.get())
+            rocket_results = calculate_fuel_requirements(engine_name, results["delta_v"], 
+                                                        payload_mass, stages)
+            
+            # Create phase data
+            phase = {
+                "name": f"{start_planet} to {target_planet} ({transfer_type})",
+                "duration": results["transfer_time"] / (24 * 3600),  # Convert to days
+                "delta_v": results["delta_v"] / 1000,  # Convert to km/s
+                "fuel_required": rocket_results["total_fuel_mass"],
+                "success_probability": 0.95,  # Default value
+                "contingency_plans": ["Abort to origin", "Use backup trajectory"],
+                "dependencies": []
+            }
+            
+            # Add phase to mission
+            self.mission_planner.add_mission_phase(mission_name, phase)
+            
+            # Update display
+            mission = self.mission_planner.missions[mission_name]
+            self.mission_phases_text.delete(1.0, END)
+            self.mission_phases_text.insert(END, f"Mission: {mission_name}\n")
+            self.mission_phases_text.insert(END, "-" * 40 + "\n")
+            
+            for i, p in enumerate(mission["phases"], 1):
+                self.mission_phases_text.insert(END, f"Phase {i}: {p['name']}\n")
+                self.mission_phases_text.insert(END, f"  Duration: {p['duration']:.1f} days\n")
+                self.mission_phases_text.insert(END, f"  Delta-V: {p['delta_v']:.2f} km/s\n")
+                self.mission_phases_text.insert(END, f"  Fuel: {p['fuel_required']:,.0f} kg\n\n")
+            
+            messagebox.showinfo("Success", "Phase added to mission!")
+            
+        except Exception as e:
+            self.show_error(f"Add phase error: {str(e)}")
+
+    def calculate_mission_requirements(self):
+        """Calculate total mission requirements"""
+        try:
+            mission_name = self.mission_name_var.get()
+            
+            if mission_name not in self.mission_planner.missions:
+                self.show_error("Please create a mission first!")
+                return
+            
+            if len(self.mission_planner.missions[mission_name]["phases"]) == 0:
+                self.show_error("Please add at least one phase!")
+                return
+            
+            # Calculate requirements
+            requirements = self.mission_planner.calculate_mission_requirements(mission_name)
+            
+            # Update display
+            self.mission_phases_text.delete(1.0, END)
+            self.mission_phases_text.insert(END, f"=== {mission_name} Summary ===\n\n")
+            self.mission_phases_text.insert(END, f"Total Duration: {requirements['total_duration']:.1f} days\n")
+            self.mission_phases_text.insert(END, f"Total Delta-V: {requirements['total_delta_v']:.2f} km/s\n")
+            self.mission_phases_text.insert(END, f"Total Fuel: {requirements['total_fuel']:,.0f} kg\n")
+            self.mission_phases_text.insert(END, f"Success Probability: {requirements['success_probability']*100:.1f}%\n")
+            self.mission_phases_text.insert(END, f"Estimated Cost: ${requirements['estimated_cost']:,.0f}\n")
+            
+        except Exception as e:
+            self.show_error(f"Calculation error: {str(e)}")
+
 
 class OrbitVisualizer3D:
     """3D yörünge görselleştirici"""
@@ -2089,21 +2355,6 @@ class OrbitVisualizer3D:
         
         return self.ax
 
-INTERFACE_TEXTS = {
-    "file": "File",
-    "new_mission": "New Mission",
-    "save": "Save",
-    "load": "Load",
-    "exit": "Exit",
-    "calculation": "Calculation",
-    "start_planet": "Start Planet",
-    "target_planet": "Target Planet",
-    "transfer_type": "Transfer Type",
-    "calculate": "Calculate",
-    "results": "Results",
-    "error": "Error",
-    "success": "Success"
-}
 
 class MissionPlanner:
     """Advanced mission planning class"""
@@ -2190,3 +2441,4 @@ if __name__ == "__main__":
     root = Tk()
     app = HohmannTransferGUI(root)
     root.mainloop()
+calculate_gravity_assist
